@@ -361,6 +361,7 @@ public final class GboardKeyEffectsRuntime {
                 }
             }
             boolean handled = delegate.dispatchTouchEvent(event);
+            GboardIosKeyPopup.onTouch(imsRef.get(), event);
             if (isDown) {
                 InputMethodService ims = imsRef.get();
                 onTouchDown(ims, event);
