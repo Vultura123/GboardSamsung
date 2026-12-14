@@ -72,11 +72,11 @@ final class GboardIosKeyPopup {
         View decor = ims.getWindow().getWindow().getDecorView();
         View key = findKey(decor, rawX, rawY);
         if (key == null) return;
-        TextView label = mainLabel(key);
-        if (label == null) return;
-        String text = label.getText().toString();
-        // Space, Shift, Backspace, Enter, "?123" are not single characters.
-        if (text.codePointCount(0, text.length()) != 1 || text.trim().isEmpty()) return;
+        // Space, Shift, Backspace, Enter, "?123" have no single-character label.
+        String letter = describedLetter(key);
+        TextView label = singleCharLabel(key, letter);
+        String text = label != null ? clean(label.getText()) : letter;
+        if (text == null) return;
 
         int[] keyLoc = new int[2];
         int[] decorLoc = new int[2];
@@ -139,16 +139,37 @@ final class GboardIosKeyPopup {
         return null;
     }
 
-    /** Largest visible text in the key (ignores the small secondary hints). */
-    private static TextView mainLabel(View view) {
+    /** Letter from the accessibility text ("q" or "q, 1"), for keys without a readable label. */
+    private static String describedLetter(View key) {
+        String desc = clean(key.getContentDescription());
+        if (desc == null || !Character.isLetter(desc.charAt(0))) return null;
+        if (desc.length() == 1 || desc.charAt(1) == ',' || desc.charAt(1) == ' ') {
+            return desc.substring(0, 1);
+        }
+        return null;
+    }
+
+    private static String clean(CharSequence raw) {
+        if (raw == null) return null;
+        String text = raw.toString().replaceAll("\\p{Cf}", "").trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    /**
+     * Largest visible single-character text. When the wanted letter is known, only that letter
+     * counts, so a small secondary hint is never shown in its place.
+     */
+    private static TextView singleCharLabel(View view, String wanted) {
         if (view.getVisibility() != View.VISIBLE) return null;
-        if (view instanceof TextView text) {
-            return text.length() > 0 ? text : null;
+        if (view instanceof TextView tv) {
+            String text = clean(tv.getText());
+            if (text == null || text.codePointCount(0, text.length()) != 1) return null;
+            return wanted == null || text.equalsIgnoreCase(wanted) ? tv : null;
         }
         TextView best = null;
         if (view instanceof ViewGroup group) {
             for (int i = 0; i < group.getChildCount(); i++) {
-                TextView found = mainLabel(group.getChildAt(i));
+                TextView found = singleCharLabel(group.getChildAt(i), wanted);
                 if (found != null && (best == null || found.getTextSize() > best.getTextSize())) {
                     best = found;
                 }
@@ -195,8 +216,8 @@ final class GboardIosKeyPopup {
             fill.setColor(dark ? 0xFF6B6B6E : 0xFFFFFFFF);
             fill.setShadowLayer(8 * d, 0, 2 * d, 0x55000000);
             ink.setColor(dark ? 0xFFFFFFFF : 0xFF000000);
-            ink.setTypeface(label.getTypeface());
-            ink.setTextSize(label.getTextSize() * 1.7f);
+            if (label != null) ink.setTypeface(label.getTypeface());
+            ink.setTextSize(label != null ? label.getTextSize() * 1.7f : cap.height() * 0.75f);
             ink.setTextAlign(Paint.Align.CENTER);
             textX = (left + right) / 2;
             textY = (top + headBottom) / 2 - (ink.ascent() + ink.descent()) / 2;
