@@ -506,6 +506,11 @@ public final class GboardFrostedGlassRuntime {
                 state.customOpacity = GboardFrostedGlassSettingsRuntime.customOpacityPercent();
                 state.customKeyOpacity = GboardFrostedGlassSettingsRuntime.customKeyOpacity();
                 state.navigationEnabled = GboardFrostedGlassSettingsRuntime.isSeamlessNavBarEnabled();
+                if (state.navigationEnabled
+                        && GboardFrostedGlassSettingsRuntime.isLiquidGlassActive()
+                        && !canUseBackgroundBlur(context)) {
+                    state.navigationEnabled = false;
+                }
                 state.settingsLoaded = true;
                 state.settingsLoadedAt = SystemClock.uptimeMillis();
             }
