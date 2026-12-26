@@ -19,7 +19,9 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.TextView;
 
-/** iOS-style key popup, drawn in the IME window overlay. Only single-character keys pop. */
+import java.text.BreakIterator;
+
+/** iOS-style key popup for letters, digits, symbols and emoji, drawn in the IME window overlay. */
 final class GboardIosKeyPopup {
     private static final long LINGER_MS = 70;
     private static final Handler HANDLER = new Handler(Looper.getMainLooper());
@@ -73,10 +75,12 @@ final class GboardIosKeyPopup {
         View key = findKey(decor, rawX, rawY);
         if (key == null) return;
         // Space, Shift, Backspace, Enter, "?123" have no single-character label.
-        String letter = describedLetter(key);
-        TextView label = singleCharLabel(key, letter);
+        // Emoji drawn by a custom view have no text, so the view itself is copied into the balloon.
+        View emoji = findEmojiView(key);
+        String letter = emoji == null ? describedLetter(key) : null;
+        TextView label = emoji == null ? singleCharLabel(key, letter) : null;
         String text = label != null ? clean(label.getText()) : letter;
-        if (text == null) return;
+        if (text == null && emoji == null) return;
 
         int[] keyLoc = new int[2];
         int[] decorLoc = new int[2];
@@ -91,7 +95,7 @@ final class GboardIosKeyPopup {
         boolean dark = (key.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
 
-        Balloon balloon = new Balloon(text, label, cap, decor.getWidth(), d, dark);
+        Balloon balloon = new Balloon(text, label, emoji, cap, decor.getWidth(), d, dark);
         balloon.setBounds(0, 0, decor.getWidth(), decor.getHeight());
         decor.getOverlay().add(balloon);
         overlayHost = decor;
@@ -130,6 +134,8 @@ final class GboardIosKeyPopup {
             return null;
         }
         if (view.getClass().getSimpleName().contains("SoftKeyView")) return view;
+        // Emoji grid cells are not SoftKeyViews.
+        if (isEmojiView(view) || isEmojiText(view)) return view;
         if (view instanceof ViewGroup group) {
             for (int i = group.getChildCount() - 1; i >= 0; i--) {
                 View match = findKey(group.getChildAt(i), x, y);
@@ -137,6 +143,42 @@ final class GboardIosKeyPopup {
             }
         }
         return null;
+    }
+
+    private static boolean isEmojiView(View view) {
+        return !(view instanceof ViewGroup) && !(view instanceof TextView)
+                && view.getClass().getSimpleName().contains("Emoji");
+    }
+
+    private static boolean isEmojiText(View view) {
+        if (!(view instanceof TextView tv)) return false;
+        String text = clean(tv.getText());
+        if (!isSingleSymbol(text)) return false;
+        int first = text.codePointAt(0);
+        return first >= 0x2000 && Character.getType(first) == Character.OTHER_SYMBOL;
+    }
+
+    private static View findEmojiView(View view) {
+        if (view.getVisibility() != View.VISIBLE) return null;
+        if (isEmojiView(view)) return view;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findEmojiView(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    /** One character as seen on screen; an emoji can be made of several code points. */
+    private static boolean isSingleSymbol(String text) {
+        if (text == null) return false;
+        BreakIterator it = BreakIterator.getCharacterInstance();
+        it.setText(text);
+        it.first();
+        // Older Android splits joined emoji, so a zero-width joiner also counts as one.
+        return it.next() == text.length()
+                || (text.indexOf('\u200D') >= 0 && text.length() <= 16);
     }
 
     /** Letter from the accessibility text ("q" or "q, 1"), for keys without a readable label. */
@@ -151,7 +193,7 @@ final class GboardIosKeyPopup {
 
     private static String clean(CharSequence raw) {
         if (raw == null) return null;
-        String text = raw.toString().replaceAll("\\p{Cf}", "").trim();
+        String text = raw.toString().replaceAll("[\\u200B\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]", "").trim();
         return text.isEmpty() ? null : text;
     }
 
@@ -163,7 +205,7 @@ final class GboardIosKeyPopup {
         if (view.getVisibility() != View.VISIBLE) return null;
         if (view instanceof TextView tv) {
             String text = clean(tv.getText());
-            if (text == null || text.codePointCount(0, text.length()) != 1) return null;
+            if (!isSingleSymbol(text)) return null;
             return wanted == null || text.equalsIgnoreCase(wanted) ? tv : null;
         }
         TextView best = null;
@@ -186,7 +228,11 @@ final class GboardIosKeyPopup {
         private final float textX;
         private final float textY;
 
-        Balloon(String text, TextView label, RectF cap, int maxWidth, float d, boolean dark) {
+        private final View emoji;
+        private final float headY;
+        private final float emojiScale;
+
+        Balloon(String text, TextView label, View emoji, RectF cap, int maxWidth, float d, boolean dark) {
             this.text = text;
             float grow = cap.width() * 0.38f;
             float width = cap.width() + 2 * grow;
@@ -221,12 +267,26 @@ final class GboardIosKeyPopup {
             ink.setTextAlign(Paint.Align.CENTER);
             textX = (left + right) / 2;
             textY = (top + headBottom) / 2 - (ink.ascent() + ink.descent()) / 2;
+            this.emoji = emoji;
+            headY = (top + headBottom) / 2;
+            emojiScale = emoji == null ? 1f : Math.min(1.7f, Math.min(
+                    width / Math.max(1, emoji.getWidth()),
+                    (headBottom - top) / Math.max(1, emoji.getHeight())));
         }
 
         @Override
         public void draw(Canvas canvas) {
             canvas.drawPath(path, fill);
-            canvas.drawText(text, textX, textY, ink);
+            if (emoji == null) {
+                canvas.drawText(text, textX, textY, ink);
+                return;
+            }
+            int save = canvas.save();
+            canvas.translate(textX - emoji.getWidth() * emojiScale / 2,
+                    headY - emoji.getHeight() * emojiScale / 2);
+            canvas.scale(emojiScale, emojiScale);
+            emoji.draw(canvas);
+            canvas.restoreToCount(save);
         }
 
         @Override
